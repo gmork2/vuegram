@@ -1,9 +1,9 @@
 {
   "vue.global.js": {
     "package": "vue",
-    "sha256": "7ae49497d5250ce1ab9f7be0f5a16f2487b7d0bb2dcc21c57806af415b924662",
-    "source_url": "https://unpkg.com/vue@3.5.45/dist/vue.global.js",
-    "version": "3.5.45"
+    "sha256": "d3de3e2d4bfbae5a467b2f82f305c887ffaca21070ef4c56b093c479f3299066",
+    "source_url": "https://unpkg.com/vue@3.5.47/dist/vue.global.js",
+    "version": "3.5.47"
   },
   "vuex.global.js": {
     "package": "vuex",

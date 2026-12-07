@@ -1,5 +1,5 @@
 /**
-* vue v3.5.45
+* vue v3.5.47
 * (c) 2018-present Yuxi (Evan) You and Vue contributors
 * @license MIT
 **/
@@ -56,11 +56,18 @@ var Vue = (function (exports) {
   const isBuiltInDirective = /* @__PURE__ */ makeMap(
     "bind,cloak,else-if,else,for,html,if,model,on,once,pre,show,slot,text,memo"
   );
+  const STRING_CACHE_MAX_SIZE = 1e4;
   const cacheStringFunction = (fn) => {
-    const cache = /* @__PURE__ */ Object.create(null);
+    let cache = /* @__PURE__ */ Object.create(null);
+    let size = 0;
     return ((str) => {
       const hit = cache[str];
-      return hit || (cache[str] = fn(str));
+      if (hit !== void 0) return hit;
+      if (++size > STRING_CACHE_MAX_SIZE) {
+        cache = /* @__PURE__ */ Object.create(null);
+        size = 1;
+      }
+      return cache[str] = fn(str);
     });
   };
   const camelizeRE = /-\w/g;
@@ -209,6 +216,7 @@ var Vue = (function (exports) {
     });
     return ret;
   }
+  const vendorPrefixRE = /^(?:webkit|moz|ms)-/;
   function stringifyStyle(styles) {
     if (!styles) return "";
     if (isString(styles)) return styles;
@@ -216,7 +224,10 @@ var Vue = (function (exports) {
     for (const key in styles) {
       const value = styles[key];
       if (isString(value) || typeof value === "number") {
-        const normalizedKey = key.startsWith(`--`) ? key : hyphenate(key);
+        let normalizedKey = key.startsWith(`--`) ? key : hyphenate(key);
+        if (vendorPrefixRE.test(normalizedKey)) {
+          normalizedKey = `-${normalizedKey}`;
+        }
         ret += `${normalizedKey}:${value};`;
       }
     }
@@ -266,7 +277,7 @@ var Vue = (function (exports) {
   const specialBooleanAttrs = `itemscope,allowfullscreen,disablepictureinpicture,disableremoteplayback,formnovalidate,ismap,nomodule,novalidate,playsinline,readonly`;
   const isSpecialBooleanAttr = /* @__PURE__ */ makeMap(specialBooleanAttrs);
   const isBooleanAttr = /* @__PURE__ */ makeMap(
-    specialBooleanAttrs + `,async,autofocus,autoplay,controls,default,defer,disabled,inert,loop,open,required,reversed,scoped,seamless,checked,muted,multiple,selected`
+    specialBooleanAttrs + `,async,autofocus,autoplay,controls,default,defer,disabled,inert,loop,open,required,reversed,scoped,seamless,checked,muted,multiple,selected,webkitdirectory`
   );
   function includeBooleanAttr(value) {
     return !!value || value === "";
@@ -282,7 +293,9 @@ var Vue = (function (exports) {
       return false;
     }
     const type = typeof value;
-    return type === "string" || type === "number" || type === "boolean";
+    return type === "string" || type === "number" || type === "boolean" || // bigint stringifies the same way on both sides (`setAttribute`/property
+    // assignment on the client, `escapeHtml` during SSR)
+    type === "bigint";
   }
 
   const cssVarNameEscapeSymbolsRE = /[ !"#$%&'()*+,./:;<=>?@[\\\]^`{|}~]/g;
@@ -335,13 +348,13 @@ var Vue = (function (exports) {
       return false;
     }
     for (const key in a) {
-      const aHasKey = a.hasOwnProperty(key);
-      const bHasKey = b.hasOwnProperty(key);
+      const aHasKey = hasOwn(a, key);
+      const bHasKey = hasOwn(b, key);
       if (aHasKey && !bHasKey || !aHasKey && bHasKey || !looseEqual(a[key], b[key], seen)) {
         return false;
       }
     }
-    return String(a) === String(b);
+    return toComparableString(a) === toComparableString(b);
   }
   function looseCompareNested(a, b, seen, compare) {
     if (!seen) {
@@ -387,6 +400,9 @@ var Vue = (function (exports) {
   }
   function looseIndexOf(arr, val) {
     return arr.findIndex((item) => looseEqual(item, val));
+  }
+  function toComparableString(value) {
+    return Object.getPrototypeOf(value) === null && value[Symbol.toPrimitive] == null && typeof value.toString !== "function" && typeof value.valueOf !== "function" ? toTypeString(value) : String(value);
   }
 
   const isRef$1 = (val) => {
@@ -1194,16 +1210,17 @@ var Vue = (function (exports) {
     track(arr = toRaw(arr), "iterate", ARRAY_ITERATE_KEY);
     return arr;
   }
-  function toWrapped(target, item) {
+  const toReadonlyReactive = (item) => toReadonly(toReactive(item));
+  function getWrapper(target) {
     if (isReadonly(target)) {
-      return isReactive(target) ? toReadonly(toReactive(item)) : toReadonly(item);
+      return isReactive(target) ? toReadonlyReactive : toReadonly;
     }
-    return toReactive(item);
+    return toReactive;
   }
   const arrayInstrumentations = {
     __proto__: null,
     [Symbol.iterator]() {
-      return iterator(this, Symbol.iterator, (item) => toWrapped(this, item));
+      return iterator(this, Symbol.iterator, getWrapper(this));
     },
     concat(...args) {
       return reactiveReadArray(this).concat(
@@ -1211,8 +1228,9 @@ var Vue = (function (exports) {
       );
     },
     entries() {
+      const wrap = getWrapper(this);
       return iterator(this, "entries", (value) => {
-        value[1] = toWrapped(this, value[1]);
+        value[1] = wrap(value[1]);
         return value;
       });
     },
@@ -1225,7 +1243,7 @@ var Vue = (function (exports) {
         "filter",
         fn,
         thisArg,
-        (v) => v.map((item) => toWrapped(this, item)),
+        (v) => v.map(getWrapper(this)),
         arguments
       );
     },
@@ -1235,7 +1253,8 @@ var Vue = (function (exports) {
         "find",
         fn,
         thisArg,
-        (item) => toWrapped(this, item),
+        // only the found item is wrapped, so read the flags only then
+        (item) => getWrapper(this)(item),
         arguments
       );
     },
@@ -1248,7 +1267,8 @@ var Vue = (function (exports) {
         "findLast",
         fn,
         thisArg,
-        (item) => toWrapped(this, item),
+        // only the found item is wrapped, so read the flags only then
+        (item) => getWrapper(this)(item),
         arguments
       );
     },
@@ -1310,7 +1330,7 @@ var Vue = (function (exports) {
       return noTracking(this, "unshift", args);
     },
     values() {
-      return iterator(this, "values", (item) => toWrapped(this, item));
+      return iterator(this, "values", getWrapper(this));
     }
   };
   function iterator(self, method, wrapValue) {
@@ -1362,8 +1382,9 @@ var Vue = (function (exports) {
     let wrappedFn = fn;
     if (arr !== self) {
       if (needsWrap) {
+        const wrap = getWrapper(self);
         wrappedFn = function(item, index) {
-          return fn.call(this, toWrapped(self, item), index, self);
+          return fn.call(this, wrap(item), index, self);
         };
       } else if (fn.length > 2) {
         wrappedFn = function(item, index) {
@@ -1381,13 +1402,14 @@ var Vue = (function (exports) {
     let wrapInitialAccumulator = false;
     if (arr !== self) {
       if (needsWrap) {
+        const wrap = getWrapper(self);
         wrapInitialAccumulator = args.length === 0;
         wrappedFn = function(acc, item, index) {
           if (wrapInitialAccumulator) {
             wrapInitialAccumulator = false;
-            acc = toWrapped(self, acc);
+            acc = wrap(acc);
           }
-          return fn.call(this, acc, toWrapped(self, item), index, self);
+          return fn.call(this, acc, wrap(item), index, self);
         };
       } else if (fn.length > 3) {
         wrappedFn = function(acc, item, index) {
@@ -1396,7 +1418,7 @@ var Vue = (function (exports) {
       }
     }
     const result = arr[method](wrappedFn, ...args);
-    return wrapInitialAccumulator ? toWrapped(self, result) : result;
+    return wrapInitialAccumulator ? getWrapper(self)(result) : result;
   }
   function searchProxy(self, method, args) {
     const arr = toRaw(self);
@@ -2238,7 +2260,7 @@ var Vue = (function (exports) {
     }
   }
   function watch$1(source, cb, options = EMPTY_OBJ) {
-    const { immediate, deep, once, scheduler, augmentJob, call } = options;
+    const { immediate, deep, once, scheduler, augmentJob, call, onStop } = options;
     const warnInvalidSource = (s) => {
       (options.onWarn || warn$2)(
         `Invalid watch source: `,
@@ -2307,7 +2329,7 @@ var Vue = (function (exports) {
     if (cb && deep) {
       const baseGetter = getter;
       const depth = deep === true ? Infinity : deep;
-      getter = () => traverse(baseGetter(), depth);
+      getter = () => traverse(baseGetter(), isMultiSource ? depth + 1 : depth);
     }
     const scope = getCurrentScope();
     const watchHandle = () => {
@@ -2316,9 +2338,11 @@ var Vue = (function (exports) {
         remove(scope.effects, effect);
       }
     };
+    let onceCallbackInvoked = false;
     if (once && cb) {
       const _cb = cb;
       cb = (...args) => {
+        onceCallbackInvoked = true;
         try {
           return _cb(...args);
         } finally {
@@ -2328,7 +2352,7 @@ var Vue = (function (exports) {
     }
     let oldValue = isMultiSource ? new Array(source.length).fill(INITIAL_WATCHER_VALUE) : INITIAL_WATCHER_VALUE;
     const job = (immediateFirstRun) => {
-      if (!(effect.flags & 1) || !effect.dirty && !immediateFirstRun) {
+      if (onceCallbackInvoked || !(effect.flags & 1) || !effect.dirty && !immediateFirstRun) {
         return;
       }
       if (cb) {
@@ -2378,6 +2402,12 @@ var Vue = (function (exports) {
         cleanupMap.delete(effect);
       }
     };
+    if (onStop) {
+      effect.onStop = () => {
+        cleanup();
+        onStop();
+      };
+    }
     {
       effect.onTrack = options.onTrack;
       effect.onTrigger = options.onTrigger;
@@ -2411,8 +2441,17 @@ var Vue = (function (exports) {
     if (isRef(value)) {
       traverse(value.value, depth, seen);
     } else if (isArray(value)) {
-      for (let i = 0; i < value.length; i++) {
-        traverse(value[i], depth, seen);
+      if (isReactive(value) && !isReadonly(value) && !isShallow(value)) {
+        const raw = toRaw(value);
+        track(raw, "iterate", ARRAY_ITERATE_KEY);
+        for (let i = 0; i < raw.length; i++) {
+          const item = raw[i];
+          traverse(isRef(item) ? item : toReactive(item), depth, seen);
+        }
+      } else {
+        for (let i = 0; i < value.length; i++) {
+          traverse(value[i], depth, seen);
+        }
       }
     } else if (isSet(value) || isMap(value)) {
       value.forEach((v) => {
@@ -2422,8 +2461,9 @@ var Vue = (function (exports) {
       for (const key in value) {
         traverse(value[key], depth, seen);
       }
-      for (const key of Object.getOwnPropertySymbols(value)) {
-        if (Object.prototype.propertyIsEnumerable.call(value, key)) {
+      const raw = toRaw(value);
+      for (const key of Object.getOwnPropertySymbols(raw)) {
+        if (Object.prototype.propertyIsEnumerable.call(raw, key)) {
           traverse(value[key], depth, seen);
         }
       }
@@ -3352,7 +3392,27 @@ var Vue = (function (exports) {
     }
     const baseWatchOptions = extend({}, options);
     baseWatchOptions.onWarn = warn$1;
-    const instance = currentInstance;
+    let instance = currentInstance;
+    let watcherJob;
+    if (instance && getCurrentScope() !== instance.scope) {
+      if (instance.scope.active) {
+        const ownerScope = instance.scope.run(() => new EffectScope());
+        ownerScope.run(
+          () => onScopeDispose(
+            () => (
+              // deferred: the watchers this unmount stops still report to the owner
+              Promise.resolve().then(() => {
+                instance = null;
+                if (watcherJob) watcherJob.i = null;
+              })
+            )
+          )
+        );
+        baseWatchOptions.onStop = () => ownerScope.stop();
+      } else {
+        instance = null;
+      }
+    }
     baseWatchOptions.call = (fn, type, args) => callWithAsyncErrorHandling(fn, instance, type, args);
     let isPre = false;
     if (flush === "post") {
@@ -3371,6 +3431,7 @@ var Vue = (function (exports) {
       };
     }
     baseWatchOptions.augmentJob = (job) => {
+      watcherJob = job;
       if (cb) {
         job.flags |= 4;
       }
@@ -3717,8 +3778,8 @@ var Vue = (function (exports) {
       const targetNode = target._lpa || target.firstChild;
       if (vnode.shapeFlag & 16) {
         if (disabled) {
-          hydrateDisabledTeleport(node, vnode);
           hydrateAnchor(target, targetNode);
+          hydrateDisabledTeleport(node, vnode);
           if (!vnode.targetAnchor) {
             prepareAnchor(
               target,
@@ -3733,17 +3794,20 @@ var Vue = (function (exports) {
         } else {
           vnode.anchor = nextSibling(node);
           hydrateAnchor(target, targetNode);
-          if (!vnode.targetAnchor) {
+          const hasSSRAnchor = !!vnode.targetAnchor;
+          if (!hasSSRAnchor) {
             prepareAnchor(target, vnode, createText, insert);
           }
           hydrateChildren(
-            targetNode && nextSibling(targetNode),
+            // #15937 without SSR anchors, mount instead of hydrating unrelated nodes.
+            hasSSRAnchor ? targetNode && nextSibling(targetNode) : null,
             vnode,
             target,
             parentComponent,
             parentSuspense,
             slotScopeIds,
-            optimized
+            optimized,
+            vnode.targetAnchor
           );
         }
       }
@@ -3761,19 +3825,11 @@ var Vue = (function (exports) {
   function updateCssVars(vnode, isDisabled) {
     const ctx = vnode.ctx;
     if (ctx && ctx.ut) {
-      let node, anchor;
       if (isDisabled) {
-        node = vnode.el;
-        anchor = vnode.anchor;
+        ctx.ut(vnode.el, vnode.anchor);
       } else {
-        node = vnode.targetStart;
-        anchor = vnode.targetAnchor;
+        ctx.ut(vnode.targetStart, vnode.targetAnchor);
       }
-      while (node && node !== anchor) {
-        if (node.nodeType === 1) node.setAttribute("data-v-owner", ctx.uid);
-        node = node.nextSibling;
-      }
-      ctx.ut();
     }
   }
   function prepareAnchor(target, vnode, createText, insert, anchor = null) {
@@ -3903,11 +3959,13 @@ var Vue = (function (exports) {
                 earlyRemove();
                 el[leaveCbKey] = void 0;
                 delete enterHooks.delayedLeave;
+                delete leavingHooks.delayLeave;
                 oldInnerChild = void 0;
               };
               enterHooks.delayedLeave = () => {
                 delayedLeave();
                 delete enterHooks.delayedLeave;
+                delete leavingHooks.delayLeave;
                 oldInnerChild = void 0;
               };
             };
@@ -4019,7 +4077,10 @@ var Vue = (function (exports) {
         callHook(hook, [el]);
       },
       enter(el) {
-        if (!isHmrUpdating && leavingVNodesCache[key] === vnode) return;
+        if (!isHmrUpdating && el[leaveCbKey]) {
+          if (hooks.delayedLeave) hooks.delayedLeave();
+          return;
+        }
         let hook = onEnter;
         let afterHook = onAfterEnter;
         let cancelHook = onEnterCancelled;
@@ -4521,7 +4582,7 @@ var Vue = (function (exports) {
             }
             return isFragmentStart ? nextSibling(nextNode) : nextNode;
           } else {
-            onMismatch();
+            nextNode = onMismatch();
           }
           break;
         case Fragment:
@@ -4735,15 +4796,19 @@ Server rendered element contains more child nodes than client vdom.`
       }
       return el.nextSibling;
     };
-    const hydrateChildren = (node, parentVNode, container, parentComponent, parentSuspense, slotScopeIds, optimized) => {
+    const hydrateChildren = (node, parentVNode, container, parentComponent, parentSuspense, slotScopeIds, optimized, anchor) => {
       optimized = optimized || !!parentVNode.dynamicChildren;
       const children = parentVNode.children;
       const l = children.length;
+      const isFragment = parentVNode.type === Fragment;
       let hasCheckedMismatch = false;
       for (let i = 0; i < l; i++) {
         const vnode = optimized ? children[i] : children[i] = normalizeVNode(children[i]);
         const isText = vnode.type === Text;
-        if (node) {
+        if (isFragment && node && isComment(node) && node.data === "]") {
+          anchor = node;
+        }
+        if (node && node !== anchor) {
           if (isText && !optimized) {
             if (i + 1 < l && normalizeVNode(children[i + 1]).type === Text) {
               insert(
@@ -4765,7 +4830,7 @@ Server rendered element contains more child nodes than client vdom.`
             optimized
           );
         } else if (isText && !vnode.children) {
-          insert(vnode.el = createText(""), container);
+          insert(vnode.el = createText(""), container, anchor);
         } else {
           if (!hasCheckedMismatch) {
             hasCheckedMismatch = true;
@@ -4783,7 +4848,7 @@ Server rendered element contains fewer child nodes than client vdom.`
             null,
             vnode,
             container,
-            null,
+            anchor,
             parentComponent,
             parentSuspense,
             getContainerType(container),
@@ -5026,7 +5091,7 @@ Server rendered element contains fewer child nodes than client vdom.`
   }
   function resolveCssVars(instance, vnode, expectedMap) {
     const root = instance.subTree;
-    if (instance.getCssVars && (vnode === root || root && root.type === Fragment && root.children.includes(vnode))) {
+    if (instance.getCssVars && isCssVarsRoot(root, vnode)) {
       const cssVars = instance.getCssVars();
       for (const key in cssVars) {
         const value = normalizeCssVarValue(cssVars[key]);
@@ -5036,6 +5101,9 @@ Server rendered element contains fewer child nodes than client vdom.`
     if (vnode === root && instance.parent) {
       resolveCssVars(instance.parent, instance.vnode, expectedMap);
     }
+  }
+  function isCssVarsRoot(root, vnode) {
+    return root === vnode || !!(root && (root.type === Fragment || root.shapeFlag & 64) && root.children.some((child) => isCssVarsRoot(child, vnode)));
   }
   const allowMismatchAttr = "data-allow-mismatch";
   const MismatchTypeString = {
@@ -5475,7 +5543,7 @@ Server rendered element contains fewer child nodes than client vdom.`
         const cached = cache.get(key);
         if (cached && (!current || !isSameVNodeType(cached, current))) {
           unmount(cached);
-        } else if (current) {
+        } else if (current && (current.key == null ? current.type : current.key) === key) {
           resetShapeFlag(current);
           if (cached) resetShapeFlag(cached);
         }
@@ -9834,6 +9902,8 @@ If you want to remount the same app, move your app creation logic into a factory
             optimized
           );
           suspense.resolve(true);
+          suspense.pendingId = suspenseId++;
+          suspense.deps = 0;
         } else {
           patch(
             null,
@@ -9965,6 +10035,10 @@ If you want to remount the same app, move your app creation logic into a factory
           container: container2,
           isInFallback
         } = suspense;
+        let pendingAncestor = suspense.parent;
+        while (pendingAncestor && !pendingAncestor.pendingBranch) {
+          pendingAncestor = pendingAncestor.parent;
+        }
         let delayEnter = false;
         if (suspense.isHydrating) {
           suspense.isHydrating = false;
@@ -9981,7 +10055,16 @@ If you want to remount the same app, move your app creation logic into a factory
                   anchor === initialAnchor && !hasUpdatedAnchor ? next(activeBranch) : anchor,
                   0
                 );
-                queuePostFlushCb(effects);
+                let hidden = false;
+                if (pendingAncestor) {
+                  let top = container2;
+                  let parent;
+                  while (parent = parentNode(top)) top = parent;
+                  hidden = top === pendingAncestor.hiddenContainer;
+                }
+                if (!hidden) {
+                  queuePostFlushCb(effects);
+                }
                 if (isInFallback && vnode2.ssFallback) {
                   vnode2.ssFallback.el = null;
                 }
@@ -10021,19 +10104,11 @@ If you want to remount the same app, move your app creation logic into a factory
           }
         }
         effects.length = kept;
-        let parent = suspense.parent;
-        let hasUnresolvedAncestor = false;
-        while (parent) {
-          if (parent.pendingBranch) {
-            for (let i = 0; i < effects.length; i++) {
-              parent.effects.push(effects[i]);
-            }
-            hasUnresolvedAncestor = true;
-            break;
+        if (pendingAncestor) {
+          for (let i = 0; i < effects.length; i++) {
+            pendingAncestor.effects.push(effects[i]);
           }
-          parent = parent.parent;
-        }
-        if (!hasUnresolvedAncestor && !delayEnter) {
+        } else if (!delayEnter) {
           queuePostFlushCb(effects);
         }
         suspense.effects = [];
@@ -10144,7 +10219,9 @@ If you want to remount the same app, move your app creation logic into a factory
           }
         };
         instance.asyncDep.catch((err) => {
-          handleError(err, instance, 0, false, true);
+          if (instance.scope.active) {
+            handleError(err, instance, 0, false, true);
+          }
           return () => null;
         }).then((asyncSetupResult) => {
           if (instance.isUnmounted || suspense.isUnmounted) {
@@ -11379,7 +11456,7 @@ Component that was made reactive: `,
     return true;
   }
 
-  const version = "3.5.45";
+  const version = "3.5.47";
   const warn = warn$1 ;
   const ErrorTypeStrings = ErrorTypeStrings$1 ;
   const devtools = devtools$1 ;
@@ -11552,12 +11629,14 @@ Component that was made reactive: `,
       onAppearCancelled = onEnterCancelled
     } = baseProps;
     const finishEnter = (el, isAppear, done, isCancelled) => {
+      el._enterResolve = void 0;
       el._enterCancelled = isCancelled;
       removeTransitionClass(el, isAppear ? appearToClass : enterToClass);
       removeTransitionClass(el, isAppear ? appearActiveClass : enterActiveClass);
       done && done();
     };
     const finishLeave = (el, done) => {
+      el._leaveResolve = void 0;
       el._isLeaving = false;
       removeTransitionClass(el, leaveFromClass);
       removeTransitionClass(el, leaveToClass);
@@ -11567,10 +11646,18 @@ Component that was made reactive: `,
     const makeEnterHook = (isAppear) => {
       return (el, done) => {
         const hook = isAppear ? onAppear : onEnter;
-        const resolve = () => finishEnter(el, isAppear, done);
+        const resolve = () => {
+          if (el._enterResolve === resolve) {
+            finishEnter(el, isAppear, done);
+          }
+        };
+        el._enterResolve = resolve;
         callHook(hook, [el, resolve]);
         nextFrame(() => {
           removeTransitionClass(el, isAppear ? appearFromClass : enterFromClass);
+          if (el._enterResolve !== resolve) {
+            return;
+          }
           addTransitionClass(el, isAppear ? appearToClass : enterToClass);
           if (!hasExplicitCallback(hook)) {
             whenTransitionEnds(el, type, enterDuration, resolve);
@@ -11593,7 +11680,12 @@ Component that was made reactive: `,
       onAppear: makeEnterHook(true),
       onLeave(el, done) {
         el._isLeaving = true;
-        const resolve = () => finishLeave(el, done);
+        const resolve = () => {
+          if (el._leaveResolve === resolve) {
+            finishLeave(el, done);
+          }
+        };
+        el._leaveResolve = resolve;
         addTransitionClass(el, leaveFromClass);
         if (!el._enterCancelled) {
           forceReflow(el);
@@ -11603,7 +11695,7 @@ Component that was made reactive: `,
           forceReflow(el);
         }
         nextFrame(() => {
-          if (!el._isLeaving) {
+          if (el._leaveResolve !== resolve) {
             return;
           }
           removeTransitionClass(el, leaveFromClass);
@@ -11815,10 +11907,23 @@ Component that was made reactive: `,
       warn(`useCssVars is called without current active component instance.`);
       return;
     }
-    const updateTeleports = instance.ut = (vars = getter(instance.proxy)) => {
+    const updateTeleports = (vars = getter(instance.proxy)) => {
       Array.from(
         document.querySelectorAll(`[data-v-owner="${instance.uid}"]`)
       ).forEach((node) => setVarsOnNode(node, vars));
+    };
+    const owner = {
+      uid: String(instance.uid),
+      update: updateTeleports
+    };
+    onScopeDispose(() => owner.update = void 0);
+    instance.ut = (start, end) => {
+      if (start) {
+        start[TELEPORT_KEY] = [end, owner];
+        observeTeleport(start);
+        markTeleport(start);
+      }
+      updateTeleports();
     };
     {
       instance.getCssVars = () => getter(instance.proxy);
@@ -11841,6 +11946,56 @@ Component that was made reactive: `,
       ob.observe(instance.subTree.el.parentNode, { childList: true });
       onUnmounted(() => ob.disconnect());
     });
+  }
+  const TELEPORT_KEY = /* @__PURE__ */ Symbol("TELEPORT_KEY" );
+  function markTeleport(start, added) {
+    const [end, owner] = start[TELEPORT_KEY];
+    let update;
+    if (owner.update) {
+      for (let node = start; node && node !== end; node = node.nextSibling) {
+        if (node.nodeType === 1 && (!added || (added === true || added.has(node)) && (node.getAttribute("data-v-owner") || owner.uid) === owner.uid)) {
+          node.setAttribute("data-v-owner", owner.uid);
+          update = owner.update;
+        }
+      }
+    }
+    return update;
+  }
+  function observeTeleport(start) {
+    const container = start.parentNode;
+    if (container) {
+      let starts = container[TELEPORT_KEY];
+      if (!starts) {
+        starts = container[TELEPORT_KEY] = /* @__PURE__ */ new Set();
+        new MutationObserver(onTeleportMutations).observe(container, {
+          childList: true
+        });
+      }
+      starts.add(start);
+    }
+  }
+  function onTeleportMutations(records, ob) {
+    const container = records[0].target;
+    const starts = container[TELEPORT_KEY];
+    const added = /* @__PURE__ */ new Set();
+    for (const { addedNodes } of records) {
+      addedNodes.forEach((node) => added.add(node));
+    }
+    const updates = /* @__PURE__ */ new Set();
+    starts.forEach((start) => {
+      if (start.parentNode !== container) {
+        starts.delete(start);
+        observeTeleport(start);
+        updates.add(markTeleport(start, true));
+      } else if (added.size) {
+        updates.add(markTeleport(start, added));
+      }
+    });
+    updates.forEach((update) => update && update());
+    if (!starts.size) {
+      ob.disconnect();
+      container[TELEPORT_KEY] = void 0;
+    }
   }
   function setVarsOnVNode(vnode, vars) {
     if (vnode.shapeFlag & 128) {
@@ -13297,8 +13452,14 @@ Expected function or array of functions, received type ${typeof value}.`
   const withKeys = (fn, modifiers) => {
     const cache = fn._withKeys || (fn._withKeys = {});
     const cacheKey = modifiers.join(".");
-    return cache[cacheKey] || (cache[cacheKey] = ((event) => {
+    const cached = cache[cacheKey];
+    if (cached) return cached;
+    const hasButtonModifier = modifiers.some((m) => m === "left" || m === "right");
+    return cache[cacheKey] = ((event) => {
       if (!("key" in event)) {
+        if (hasButtonModifier) {
+          return fn(event);
+        }
         return;
       }
       const eventKey = hyphenate(event.key);
@@ -13307,7 +13468,7 @@ Expected function or array of functions, received type ${typeof value}.`
       )) {
         return fn(event);
       }
-    }));
+    });
   };
 
   const rendererOptions = /* @__PURE__ */ extend({ patchProp }, nodeOps);
@@ -13797,6 +13958,7 @@ Make sure to use the production build (*.prod.js) when deploying for production.
       this.index = 0;
       this.baseState = 1;
       this.inRCDATA = false;
+      this.inVPre = false;
       this.currentSequence = void 0;
       this.newlines.length = 0;
       this.delimiterOpen = defaultDelimitersOpen;
@@ -15506,6 +15668,9 @@ For props declared with defineModel(), assign the returned ref to a variable and
     currentAttrValue = "";
     currentAttrStartIndex = -1;
     currentAttrEndIndex = -1;
+    inPre = 0;
+    inVPre = false;
+    currentVPreBoundary = null;
     stack.length = 0;
   }
   function baseParse(input, options) {
@@ -17454,14 +17619,10 @@ For props declared with defineModel(), assign the returned ref to a variable and
       let dynamicPropNames;
       let vnodeDirectives;
       let needsPatch = false;
-      let isBlockRequired = false;
+      let isBlockRequired = !isComponent && (tag === "svg" || tag === "foreignObject" || tag === "math");
       let shouldUseBlock = (
         // dynamic component may resolve to plain elements
-        isDynamicComponent || vnodeTag === TELEPORT || vnodeTag === SUSPENSE || !isComponent && // <svg> and <foreignObject> must be forced into blocks so that block
-        // updates inside get proper isSVG flag at runtime. (#639, #643)
-        // This is technically web-specific, but splitting the logic out of core
-        // leads to too much unnecessary complexity.
-        (tag === "svg" || tag === "foreignObject" || tag === "math")
+        isDynamicComponent || vnodeTag === TELEPORT || vnodeTag === SUSPENSE || isBlockRequired
       );
       if (props.length > 0) {
         const propsBuildResult = buildProps(
@@ -17475,7 +17636,9 @@ For props declared with defineModel(), assign the returned ref to a variable and
         patchFlag = propsBuildResult.patchFlag;
         dynamicPropNames = propsBuildResult.dynamicPropNames;
         needsPatch = propsBuildResult.needsPatch;
-        isBlockRequired = propsBuildResult.isBlockRequired;
+        if (propsBuildResult.isBlockRequired) {
+          isBlockRequired = true;
+        }
         const directives = propsBuildResult.directives;
         vnodeDirectives = directives && directives.length ? createArrayExpression(
           directives.map((dir) => buildDirectiveArgs(dir, context))
